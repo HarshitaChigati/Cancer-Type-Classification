@@ -2,15 +2,15 @@
 
 ## Overview
 
-This project builds an interpretable machine learning pipeline to classify cancer types using high-dimensional RNA-Seq gene expression data. The dataset contains over 20,000 gene expression features for each patient sample, creating a classic high-dimensional bioinformatics problem where the number of features greatly exceeds the number of samples.
+This project builds an interpretable machine learning pipeline to classify cancer type from high-dimensional RNA-Seq gene expression data. The dataset contains **20,531 gene expression features across 801 tumor samples** — a classic *p >> n* bioinformatics problem where the number of features vastly exceeds the number of samples.
 
-The objective was not only to accurately classify cancer types but also to identify the genes driving those predictions and understand the biological structure of the data through exploratory analysis and model interpretation.
+The goal isn't just high accuracy — it's classifying cancer type **while identifying which specific genes drive each prediction**, in a way that stays biologically interpretable rather than acting as a black box.
 
-The final model achieved over 99% cross-validation accuracy while retaining interpretability through gene-level feature analysis.
+The final model (Logistic Regression) achieved **99.38% test accuracy** and **99.84% mean 5-fold cross-validation accuracy**.
 
 ## Problem Statement
 
-Given RNA-Seq gene expression profiles containing more than 20,000 genes per sample, can we accurately classify cancer types while identifying the most informative genes responsible for those predictions?
+Given RNA-Seq gene expression profiles with more than 20,000 genes per sample and only ~800 samples, can we accurately classify cancer type while identifying the most informative genes responsible for those predictions?
 
 ## Dataset
 
@@ -37,147 +37,70 @@ This project demonstrates how statistical feature selection, exploratory data an
 
 ## Project Pipeline
 
-### 1. Data Loading and Validation
-
-* Loaded RNA-Seq gene expression data and cancer labels.
-* Verified sample alignment and dataset integrity.
-* Merged expression data with target labels.
-
-### 2. Data Quality Assessment
-
-* Checked dataset dimensions and class distribution.
-* Verified absence of missing values.
-* Examined feature statistics and overall data structure.
-
-### 3. Variance-Based Feature Filtering
-
-* Identified genes with zero or near-zero variance.
-* Removed non-informative genes that showed little to no variation across patient samples.
-* Reduced noise before downstream analysis.
-
-### 4. PCA-Based Exploratory Data Analysis
-
-* Applied Principal Component Analysis (PCA) for visualization.
-* Reduced the high-dimensional feature space to two principal components.
-* Investigated whether cancer types naturally formed distinct clusters.
-
-PCA was used exclusively for exploratory visualization. For modeling, ANOVA-based feature selection was preferred because it retains the original gene features, enabling downstream biological interpretation and feature importance analysis.
-
-### 5. Train-Test Split with Stratification
-
-* Split data into training and testing sets.
-* Preserved class distributions using stratified sampling.
-
-### 6. ANOVA Feature Selection (SelectKBest)
-
-* Applied ANOVA F-statistics to rank genes according to their relationship with cancer type.
-* Evaluated feature subset sizes of 50, 100, 200, 500, and 1000 genes.
-* Selected the optimal feature subset based on cross-validation performance.
-
-### 7. Logistic Regression (Baseline)
-
-* Trained a linear classification model on selected genes.
-* Applied feature scaling using StandardScaler.
-* Evaluated performance using accuracy, classification reports, confusion matrices, and cross-validation.
-
-### 8. Random Forest (Handles Non-Linearity)
-
-* Trained a tree-based ensemble model capable of capturing non-linear relationships.
-* Compared performance against Logistic Regression.
-* Extracted feature importance scores.
-
-### 9. Feature Importance and Model Interpretation
-
-* Used Logistic Regression coefficients to identify class-specific gene effects.
-* Used Random Forest feature importance to identify globally influential genes.
-* Compared important genes across both models to identify robust predictive signals.
+1. **Data Loading and Validation** — loaded expression matrix and labels, renamed the shared sample-ID column, merged, confirmed no unmatched or missing labels.
+2. **Data Quality Assessment** — confirmed zero missing values and inspected class balance.
+3. **Train/Test Split (stratified)** — split into 640 train / 161 test samples *before* any filtering, scaling, or feature selection. 
+4. **Variance-Based Feature Filtering** — removed 277 zero-variance genes found in the training set (20,531 → 20,254 genes). Zero-variance genes carry no discriminative signal and only add noise/cost.
+5. **PCA-Based Exploratory Visualization (train only)** — projected training data onto 2 principal components purely to *look* at class structure. PCA is never used for modeling, since each component blends thousands of genes and would destroy gene-level interpretability.
+6. **Feature Selection Strategy**
+   - **Filter method:** ANOVA F-test (`SelectKBest`, `f_classif`) — fast, model-agnostic, evaluates each gene independently.
+   - **Embedded cross-check:** Random Forest importance on the same training data. Top-500 genes by each method overlap on **272/500 genes (54.4%)** — confirming ANOVA is a reasonable primary filter, while the ~228 RF-only genes show a purely univariate filter misses some interaction-dependent signal.
+   - `k` (number of genes) was swept manually at 50/100/200/500/1000 via 5-fold CV; accuracy climbed sharply then plateaued around k=500. The *final* per-model optimal `k` was then chosen properly inside `GridSearchCV` (see below) rather than fixed in advance.
+7. **Model 1 — Logistic Regression** (`Pipeline`: `SelectKBest` → `StandardScaler` → `LogisticRegression`, tuned via `GridSearchCV` over `k ∈ {200,500,1000}` and `C ∈ {0.1,1,10}`).
+8. **Model 2 — Random Forest** (`Pipeline`: `SelectKBest` → `RandomForestClassifier`, tuned via `GridSearchCV` over `k`, `n_estimators`, `max_depth`, `min_samples_split`). No scaling needed — tree splits are invariant to monotonic feature rescaling.
+9. **Model Comparison** — evaluated on the held-out test set.
+10. **Feature Importance and Model Interpretation** — Logistic Regression coefficients give *signed, class-specific* gene effects; Random Forest importances give *global, direction-agnostic* signal. The overlap between the two is computed explicitly, not just asserted.
+11. **Summary and Conclusions**
 
 ## Results
 
-| Model               | Test Accuracy | Mean 5-Fold CV Accuracy |
-| ------------------- | ------------- | ----------------------- |
-| Logistic Regression | 99.37%        | 99.84%                  |
-| Random Forest       | 98.75%        | 99.53%                  |
+| Model | Best CV Params | Mean 5-Fold CV Accuracy | Test Accuracy |
+|---|---|---|---|
+| Logistic Regression | `k=200`, `C=1` | **99.84%** | **99.38%** |
+| Random Forest | `k=1000`, `n_estimators=100`, `max_depth=None`, `min_samples_split=2` | **99.69%** | **98.76%** |
 
-Logistic Regression achieved **99.37% test accuracy** and **99.84% mean cross-validation accuracy**, while Random Forest achieved **98.75% test accuracy** and **99.53% mean cross-validation accuracy**. Despite Random Forest's ability to model non-linear relationships, it did not outperform Logistic Regression, suggesting that the underlying gene expression patterns are largely linearly separable.
+Logistic Regression slightly outperforms Random Forest on both metrics. Given that a non-linear model doesn't meaningfully beat a well-regularized linear one, the underlying gene expression patterns for these 5 cancer types appear largely — though not perfectly — linearly separable.
 
-To determine an appropriate feature subset size, ANOVA-based feature selection was evaluated using **50, 100, 200, 500, and 1000 genes**. Performance plateaued around **500 genes**, indicating that only a small fraction of the original 20,000+ genes contains most of the discriminatory signal required for cancer classification.
-
-PCA visualization revealed that **KIRC** samples formed distinct clusters, while **BRCA** and **LUAD** exhibited partial overlap. This observation was later confirmed by the confusion matrix, where the primary classification errors involved LUAD samples being predicted as BRCA.
+**Confusion matrix (both models):** the only recurring error is **LUAD samples misclassified as BRCA** (1/28 for Logistic Regression, 2/28 for Random Forest). Every other class is classified perfectly on the test set.
 
 ## Key Findings
 
-### High-Dimensional Gene Expression Data Contains Significant Noise
+**High-dimensional gene expression data contains significant noise.** 277 of 20,531 genes had zero variance in the training set and were dropped before any modeling.
 
-Variance analysis revealed that many genes exhibited low or zero variability across samples. These genes contributed little to cancer discrimination and reinforced the importance of feature selection before model training.
+**Cancer types are partially separable in gene expression space.** The 2D PCA projection (training set only) shows KIRC forming a tight, well-separated cluster, while BRCA and LUAD show partial overlap.
 
-### Cancer Types Are Partially Separable in Gene Expression Space
+**PCA overlap predicted the actual model errors.** The BRCA/LUAD overlap seen in PCA is exactly where both models' confusion matrices show their only mistakes — a biologically plausible signal (both are adenocarcinomas, which often share transcriptional programs) rather than a modeling defect.
 
-PCA revealed that some cancer types, particularly **KIRC**, formed distinct clusters. Other cancer types exhibited overlap, suggesting that classification would be feasible but not perfectly separable.
+**Non-linear modeling offered no real improvement.** Random Forest's non-linear capacity didn't translate into meaningfully higher accuracy than Logistic Regression, reinforcing that class separation here is largely linear.
 
-### PCA Predictions Matched Model Behavior
+**A small fraction of genes carries most of the signal, but the optimal count differs by model.** CV accuracy climbs sharply through low `k` values and plateaus around k=500 in the manual sweep; the final tuned models settled on k=200 (Logistic Regression) and k=1000 (Random Forest) respectively.
 
-The overlap observed between **BRCA** and **LUAD** in PCA projections later appeared in the confusion matrix. Most classification errors involved LUAD samples being predicted as BRCA, suggesting shared gene expression characteristics between these cancer types.
+**ANOVA filtering and Random Forest importance agree on about half their top genes.** Top-500 overlap is 272/500 (54.4%) — validating ANOVA as a sensible primary filter while confirming it's not sufficient alone.
 
-### Non-Linear Models Offered Minimal Improvement
+**Interpretable models identified a genuinely overlapping, robust gene subset.** Taking the union of Logistic Regression's top-10-per-class genes (49 genes across 5 classes) and Random Forest's global top-20, **7 genes appear in both**:
 
-Random Forest did not significantly outperform Logistic Regression despite its ability to model non-linear interactions. The comparable performance of both models suggests that gene expression patterns in this dataset are largely linearly separable.
+```
+gene_15895, gene_17904, gene_18746, gene_3439, gene_5407, gene_9175, gene_9652
+```
 
-### A Small Fraction of Genes Contains Most Predictive Signal
-
-Although the original dataset contained more than **20,000 genes**, model performance plateaued around **500 selected genes**. This indicates that a relatively small subset of genes captures most of the information required for cancer classification.
-
-### Interpretable Models Identified Important Genes
-
-Logistic Regression provided class-specific gene effects, allowing identification of genes associated with individual cancer types, while Random Forest identified globally important genes based on their contribution to decision-making across the ensemble.
-
-The overlap between class-specific coefficients from Logistic Regression and global feature importance from Random Forest highlighted a subset of robust genes consistently associated with cancer classification. Additionally, shared genes across cancer types explain observed overlaps in PCA and misclassifications (e.g., LUAD vs BRCA).
-
-Collectively, these results demonstrate that a small subset of genes can accurately distinguish cancer types and that interpretable machine learning techniques can provide meaningful insight into the biological signals driving those predictions.
-
-## Biological Interpretation
-
-Logistic Regression identified distinct gene signatures for each cancer type, while Random Forest highlighted globally influential genes.
-
-Several genes, including:
-
-* gene_18746
-* gene_7964
-* gene_15898
-* gene_3439
-
-were consistently identified across both approaches.
-
-The agreement between two fundamentally different modeling techniques increases confidence that these genes represent robust predictive signals rather than model-specific artifacts.
+These are the strongest candidates for genuinely robust, biologically meaningful markers, since they were independently flagged by two modeling approaches with very different assumptions (linear/class-specific vs. non-linear/global).
 
 ## Technologies Used
 
-* Python
-* Pandas
-* NumPy
-* Scikit-learn
-* Matplotlib
-* Seaborn
-* Jupyter Notebook / Google Colab
+Python, Pandas, NumPy, Scikit-learn, Matplotlib, Seaborn, Jupyter Notebook / Google Colab
 
 ## How to Run
 
 1. Clone this repository.
-2. Download the dataset from the UCI repository.
+2. Download the dataset from the UCI repository link above.
 3. Place `data.csv` and `labels.csv` in the project directory.
-4. Install the required dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-5. Open and run the notebook sequentially.
+4. Install dependencies: `pip install -r requirements.txt`
+5. Open and run the notebook sequentially, top to bottom.
 
 ## Future Improvements
 
-* Hyperparameter optimization
-* SHAP-based explainability
-* Gene pathway analysis
-* Biological validation of identified genes
-* Additional model comparisons
-* Deep learning approaches for high-dimensional gene expression data
+- SHAP values for model-agnostic, per-sample explanations
+- Per-class ROC-AUC and learning curves to confirm accuracy isn't propped up by the easiest classes alone
+- Cross-reference the final 7-gene overlap list against known cancer marker databases (COSMIC, TCGA marker panels) for biological plausibility
+- Gene pathway analysis and biological validation
+- Additional model comparisons / deep learning approaches for high-dimensional gene expression data
